@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Visor de Mapas y Relieves — Sophisticated</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+
+  <!-- Leaflet core -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Leaflet Draw (para dibujar rutas/polígonos) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+
+  <!-- Leaflet Elevation (perfil de elevación) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-elevation@0.0.4/dist/leaflet-elevation.min.css" />
+  <script src="https://unpkg.com/leaflet-elevation@0.0.4/dist/leaflet-elevation.min.js"></script>
+
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#9aa4b2;--accent:#52FF91}
+    html,body,#map{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    body{background:linear-gradient(180deg,#071029 0%, #07182a 100%);color:#e6eef6}
+    .app-shell{display:grid;grid-template-columns:340px 1fr;height:100vh;gap:18px;padding:18px}
+    .panel{background:rgba(255,255,255,0.04);border-radius:12px;padding:16px;box-shadow:0 6px 20px rgba(0,0,0,0.6)}
+    .panel h2{margin:0 0 8px;font-size:18px}
+    .controls{display:flex;flex-direction:column;gap:10px}
+    .small{font-size:13px;color:var(--muted)}
+    #map{border-radius:12px;overflow:hidden}
+    .layer-row{display:flex;align-items:center;justify-content:space-between}
+    .btn{background:var(--accent);color:#041018;padding:8px 12px;border-radius:8px;font-weight:600;border:none;cursor:pointer}
+    .footer{display:flex;gap:8px;align-items:center;margin-top:10px}
+    .opacity-range{width:100%}
+    .legend{font-size:13px;padding:8px;background:rgba(0,0,0,0.35);border-radius:8px;color:#fff}
+    .elev-container{height:160px;margin-top:8px}
+    a.credit{color:var(--muted);font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="panel">
+      <h2>Visor de Mapas y Relieves</h2>
+      <p class="small">Selecciona capas base, activa el relieve, dibuja rutas y obtén el perfil de elevación.</p>
+
+      <div class="controls">
+        <div>
+          <label class="small">Capas base</label>
+          <div id="baseLayers"></div>
+        </div>
+
+        <div>
+          <label class="small">Relieve (hillshade)</label>
+          <div class="layer-row" style="gap:8px;margin-top:6px;">
+            <input id="toggleHill" type="checkbox" checked /> <label for="toggleHill" class="small">Mostrar hillshade</label>
+            <input id="hillOpacity" class="opacity-range" type="range" min="0" max="1" step="0.05" value="0.7" />
+          </div>
+        </div>
+
+        <div>
+          <label class="small">Herramientas</label>
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <button id="locateBtn" class="btn">Ir a mi ubicación</button>
+            <button id="clearDraw" class="btn" style="background:#FF6B6B">Limpiar</button>
+          </div>
+          <p class="small" style="margin-top:8px;">Usa la herramienta de dibujo (línea) para crear una ruta y ver su perfil de elevación.</p>
+        </div>
+
+        <div>
+          <label class="small">Perfil de elevación</label>
+          <div id="elevation" class="elev-container"></div>
+        </div>
+
+        <div class="footer">
+          <a class="credit" href="#" id="coords">Coordenadas: -</a>
+          <a class="credit" href="https://www.openstreetmap.org" target="_blank">Datos: OSM</a>
+        </div>
+      </div>
+    </aside>
+
+    <main>
+      <div id="map" class="panel"></div>
+    </main>
+  </div>
+
+<script>
+  // Inicialización del mapa
+  const map = L.map('map', {center: [-16.4090, -71.5375], zoom: 12}); // Arequipa por defecto
+
+  // Capas base
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap contributors'}).addTo(map);
+  const stamenTerrain = L.tileLayer('https://stamen-tiles-{s}.a.ssl.fastly.net/terrain/{z}/{x}/{y}.png', {maxZoom:18, attribution:'Stamen Terrain'});
+  const openTopo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom:17, attribution:'OpenTopoMap'});
+  const esriSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, attribution:'Esri WorldImagery'});
+
+  // Hillshade overlay (servidor público)
+  const hill = L.tileLayer('https://tiles.wmflabs.org/hillshading/{z}/{x}/{y}.png', {maxZoom:15, opacity:0.7, attribution:'Hillshade'}).addTo(map);
+
+  // Control de capas personalizado (lista dentro del panel)
+  const layers = {"OpenStreetMap":osm, "Stamen Terrain":stamenTerrain, "OpenTopoMap":openTopo, "Satellite Esri":esriSat};
+  const baseContainer = document.getElementById('baseLayers');
+  Object.keys(layers).forEach((name)=>{
+    const id = 'base_'+name.replace(/\s+/g,'_');
+    const row = document.createElement('div');
+    row.style.marginTop = '6px';
+    row.innerHTML = `<input type="radio" name="base" id="${id}" ${map.hasLayer(layers[name])? 'checked':''} /> <label for="${id}">${name}</label>`;
+    baseContainer.appendChild(row);
+    row.querySelector('input').addEventListener('change', ()=>{
+      Object.values(layers).forEach(l=>map.removeLayer(l));
+      layers[name].addTo(map);
+      // Si la capa satélite es seleccionada, mantener hillshade oculto por defecto
+      if(name.includes('Satellite')){
+        document.getElementById('toggleHill').checked = false; hill.remove();
+      }
+    });
+  });
+
+  // Toggle hillshade
+  const toggleHill = document.getElementById('toggleHill');
+  const hillOpacity = document.getElementById('hillOpacity');
+  toggleHill.addEventListener('change', ()=>{ if(toggleHill.checked) hill.addTo(map); else hill.remove(); });
+  hillOpacity.addEventListener('input', ()=>{ hill.setOpacity(parseFloat(hillOpacity.value)); });
+
+  // Control de geolocalización simple
+  document.getElementById('locateBtn').addEventListener('click', ()=>{
+    map.locate({setView:true,maxZoom:14});
+  });
+  map.on('locationfound', (e)=>{
+    const marker = L.circleMarker(e.latlng,{radius:8,fillColor:'#52FF91',color:'#052018',weight:2}).addTo(map);
+    setTimeout(()=>map.removeLayer(marker),5000);
+  });
+
+  // Mostrar coordenadas en la UI
+  map.on('mousemove', (e)=>{ document.getElementById('coords').textContent = `Coordenadas: ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`; });
+
+  // FeatureGroup para dibujo
+  const drawnItems = new L.FeatureGroup(); map.addLayer(drawnItems);
+  const drawControl = new L.Control.Draw({ draw: { polygon:false, rectangle:false, circle:false, marker:false, polyline:true }, edit:{ featureGroup: drawnItems } });
+  map.addControl(drawControl);
+
+  // Elevation control
+  const elev = L.control.elevation({position:"bottomright", theme:"light", width:600, height:150, margins:{top:10, left:20, right:10, bottom:30}, useUrlParam:false});
+  elev.addTo(map);
+
+  // On draw created: add to map and request elevation
+  map.on(L.Draw.Event.CREATED, function (event) {
+    const layer = event.layer;
+    drawnItems.clearLayers(); // sólo 1 ruta activa
+    drawnItems.addLayer(layer);
+
+    // Extraer coordenadas y pedir elevación con API pública Open-Elevation
+    const latlngs = layer.getLatLngs();
+    // Flatten latlngs in case of nested
+    const coords = latlngs.map(p => `${p.lat},${p.lng}`);
+    requestElevation(coords).then((samples)=>{
+      if(samples && samples.length){
+        // Preparar datos para leaflet-elevation
+        const points = samples.map((s,i)=>({lat: parseFloat(s.latitude), lon: parseFloat(s.longitude), ele: parseFloat(s.elevation)}));
+        elev.clear(); elev.addData(points);
+      } else {
+        alert('No se pudo obtener datos de elevación para la ruta.');
+      }
+    }).catch(err=>{ console.error(err); alert('Error al consultar elevación.'); });
+  });
+
+  // Limpiar dibujos
+  document.getElementById('clearDraw').addEventListener('click', ()=>{ drawnItems.clearLayers(); elev.clear(); });
+
+  // Función para consultar Open-Elevation (nota: servicio público, puede tener límites)
+  async function requestElevation(coordArray){
+    // Construir consulta tipo locations=lat,lng|lat,lng
+    const locParam = coordArray.join('|');
+    try{
+      const resp = await fetch(`https://api.open-elevation.com/api/v1/lookup?locations=${encodeURIComponent(locParam)}`);
+      if(!resp.ok) throw new Error('error en respuesta');
+      const data = await resp.json();
+      return data.results; // [{latitude,longitude,elevation}, ...]
+    }catch(e){ console.error(e); return null; }
+  }
+
+  // Ajustes estéticos: escala y minimapa simple
+  L.control.scale({imperial:false}).addTo(map);
+
+  // Cargar posición por defecto (arequipa pero si el usuario permite geolocalizar se centrará)
+  map.setView([-16.4090, -71.5375], 11);
+
+</script>
+</body>
+</html>
